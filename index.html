@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>都市開発ゲーム 完全版</title>
+<style>
+body{margin:0;font-family:sans-serif;}
+#game{display:flex;flex-direction:column;height:100vh;}
+#hud{display:flex;justify-content:space-between;padding:5px;background:#eee;}
+#hud div{margin:0 10px;}
+#toolbar{display:flex;flex-wrap:wrap;background:#ddd;padding:5px;overflow-x:auto;}
+.tool{padding:5px 10px;margin:2px;background:#fff;border:1px solid #999;cursor:pointer;}
+.tool.selected{background:#aaf;}
+#mapContainer{flex:1;overflow:auto;background:#ccc;position:relative;}
+#map{display:grid;grid-template-columns:repeat(40,40px);grid-auto-rows:40px;position:relative;}
+.cell{border:1px solid #999;width:40px;height:40px;display:flex;align-items:center;justify-content:center;font-size:10px;text-align:center;overflow:hidden;}
+#guide{display:none;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#fff;border:2px solid #000;padding:10px;max-height:80%;overflow:auto;z-index:10;}
+#guide button{margin-top:5px;}
+#clearBtn{margin-left:10px;cursor:pointer;}
+</style>
+</head>
+<body>
+<div id="game">
+  <div id="hud">
+    <div>経済規模: <span id="economy">0</span></div>
+    <div>年月: <span id="ym">1/1</span> <button id="guideBtn">説明書</button></div>
+    <div>観光客: <span id="tourist">0</span></div>
+    <div>人口: <span id="population">0</span></div>
+    <div>お金: <span id="money">0</span> <button id="clearBtn">セーブ削除</button></div>
+  </div>
+  <div id="toolbar"></div>
+  <div id="mapContainer"><div id="map"></div></div>
+</div>
+<div id="guide">
+  <div id="guideContent"></div>
+  <button onclick="guide.style.display='none'">閉じる</button>
+</div>
+
+<script>
+// --- 定数 ---
+const ROWS=40, COLS=40;
+let money=2e8, population=0, economy=0, tourist=0;
+let year=1, month=1;
+const map=document.getElementById('map');
+const toolbar=document.getElementById('toolbar');
+const hudL=document.getElementById('population');
+const hudR=document.getElementById('money');
+const economyEl=document.getElementById('economy');
+const touristEl=document.getElementById('tourist');
+const ymEl=document.getElementById('ym');
+const guide=document.getElementById('guide');
+const guideContent=document.getElementById('guideContent');
+const clearBtn=document.getElementById('clearBtn');
+
+let mapData=[]; 
+let selected=null;
+
+// --- 建物定義 ---
+const BUILDINGS=[
+  {name:'道路', cls:'road', price:1e6, size:[1,1], type:'road',desc:'道路、建物効果補正用'},
+  {name:'家', cls:'house', price:1e7, size:[1,1], type:'residential',pop:100, varMin:-2,varMax:3,desc:'人口+100/月変動±2〜3'},
+  {name:'マンション横', cls:'mansionH', price:4e7, size:[2,1], type:'residential',pop:500, varMin:-7,varMax:10,desc:'人口+500/月駅4マス以内+5'},
+  {name:'マンション縦', cls:'mansionV', price:4e7, size:[1,2], type:'residential',pop:500, varMin:-7,varMax:10,desc:'人口+500/月駅4マス以内+5'},
+  {name:'大型マンション', cls:'largeM', price:1e8, size:[2,2], type:'residential',pop:1200, varMin:-15,varMax:25,desc:'人口+1200/月駅4マス以内+7'},
+  {name:'タワーマンション', cls:'towerM', price:2e8, size:[2,2], type:'residential',pop:2500, varMin:-25,varMax:40,desc:'人口+2500/月駅4マス以内+10'},
+  {name:'店', cls:'shop', price:1e7, size:[1,1], type:'commerce',eco:2e6, ecoPerMonth:2e4, desc:'経済+200万/月2万、周囲4マス建物1.05倍'},
+  {name:'スーパー横', cls:'superH', price:3e7, size:[2,1], type:'commerce',eco:7e6, ecoPerMonth:7e4,desc:'経済+700万/月7万、周囲5マス1.1倍'},
+  {name:'スーパー縦', cls:'superV', price:3e7, size:[1,2], type:'commerce',eco:7e6, ecoPerMonth:7e4,desc:'経済+700万/月7万、周囲5マス1.1倍'},
+  {name:'デパート', cls:'department', price:9e7, size:[2,2], type:'commerce',eco:3e7, ecoPerMonth:3e5,desc:'経済+3000万/月30万、周囲5マス1.15倍'},
+  {name:'タワー', cls:'tower', price:3e8, size:[2,2], type:'commerce',eco:5e7, ecoPerMonth:5e5,pop:500,desc:'人口+500、経済+5000万/月50万、周囲3マスに駅あると1.2倍'},
+  {name:'線路', cls:'rail', price:1e6, size:[1,1], type:'rail',desc:'駅接続用'},
+  {name:'駅', cls:'station', price:1e8, size:[1,1], type:'station',desc:'駅効果:人口+2%経済+2%毎月0.1%増'},
+  {name:'駅マンション', cls:'stationM', price:2e8, size:[1,1], type:'stationM',pop:1000,desc:'駅に接続で周囲5マス経済1.3倍'},
+  {name:'役所', cls:'gov', price:1e8, size:[2,2], type:'gov',desc:'周囲10マス人口経済2割UP、人口で名称変化'},
+  {name:'寺', cls:'temple', price:1e7, size:[1,1], type:'religion',popInc:0,econInc:0,desc:'周囲3マス人口経済3%UP、毎月人口500/経済-100万'},
+  {name:'宗教本部', cls:'religionHQ', price:5e8, size:[2,3], type:'religionHQ',popInc:0,econInc:0,desc:'寺隣接1.1倍、毎月人口500/経済-100万'},
+  {name:'コンビニ', cls:'conbini', price:2e7, size:[1,1], type:'commerce',eco:3e6, ecoPerMonth:3e4,desc:'経済+300万/月3万、周囲5マス住宅人口+5%'},
+  {name:'商業ビル', cls:'biz', price:2e8, size:[2,2], type:'commerce',pop:0,eco:5e7,desc:'駅4マスで1割UP、人口1%増経済5000万UP'},
+  {name:'超高層ビル', cls:'skyscraper', price:2e9, size:[4,4], type:'commerce',pop:0,eco:3e8,ecoPerMonth:1e7,desc:'周囲7マス人口10%UP、経済3億UP、駅4マス1.1倍'},
+  {name:'大仏', cls:'daibutsu', price:1e9, size:[2,2], type:'tourism',desc:'毎月観光客5000〜10000、寺/宗教隣接1.1倍'},
+  {name:'展望台', cls:'observatory', price:3e8, size:[1,1], type:'tourism',desc:'毎月観光客1000〜2000、駅4マス/超高層5マス1.1倍'},
+  {name:'動物園', cls:'zoo', price:1.5e9, size:[3,2], type:'tourism',desc:'毎月観光客8000〜15000、駅6マス1.2倍、経済+15万/月'}
+];
+
+// --- 初期化 ---
+function initMap(){
+  mapData=[];
+  map.innerHTML='';
+  for(let r=0;r<ROWS;r++){
+    const row=[];
+    for(let c=0;c<COLS;c++){
+      const div=document.createElement('div');
+      div.className='cell';
+      div.dataset.r=r; div.dataset.c=c;
+      div.addEventListener('click',()=>cellClick(r,c));
+      map.appendChild(div);
+      row.push({building:null,el:div});
+    }
+    mapData.push(row);
+  }
+}
+
+// --- ツールバー ---
+function initToolbar(){
+  BUILDINGS.forEach((b,i)=>{
+    const btn=document.createElement('div');
+    btn.className='tool';
+    btn.textContent=b.name;
+    btn.addEventListener('click',()=>{selected=i; document.querySelectorAll('.tool').forEach(x=>x.classList.remove('selected')); btn.classList.add('selected');});
+    toolbar.appendChild(btn);
+  });
+}
+
+// --- HUD更新 ---
+function updateHUD(){
+  hudL.textContent=population;
+  hudR.textContent=Math.floor(money);
+  economyEl.textContent=Math.floor(economy);
+  touristEl.textContent=Math.floor(tourist);
+  ymEl.textContent=year+'/'+month;
+}
+
+// --- セーブ ---
+function saveGame(){
+  const save={money,population,economy,year,month,map:mapData.map(r=>r.map(c=>c.building?c.building.name:null))};
+  localStorage.setItem('citySave',JSON.stringify(save));
+}
+function loadGame(){
+  const save=JSON.parse(localStorage.getItem('citySave'));
+  if(save){
+    money=save.money; population=save.population; economy=save.economy; year=save.year; month=save.month;
+    save.map.forEach((row,r)=>{
+      row.forEach((name,c)=>{
+        if(name){
+          const b=BUILDINGS.find(x=>x.name===name);
+          placeBuilding(r,c,b);
+        }
+      });
+    });
+  }
+}
+clearBtn.addEventListener('click',()=>{if(confirm('セーブデータを削除しますか？')){localStorage.removeItem('citySave');location.reload();}});
+
+// --- 説明書 ---
+document.getElementById('guideBtn').addEventListener('click',()=>{
+  guideContent.innerHTML='';
+  BUILDINGS.forEach(b=>{
+    const p=document.createElement('p');
+    p.innerHTML=`<b>${b.name}</b>: ${b.desc}`;
+    guideContent.appendChild(p);
+  });
+  guide.style.display='flex';
+});
+
+// --- 建物設置 ---
+function canPlace(r,c,b){
+  if(r+b.size[1]-1>=ROWS||c+b.size[0]-1>=COLS) return false;
+  for(let dr=0;dr<b.size[1];dr++){
+    for(let dc=0;dc<b.size[0];dc++){
+      if(mapData[r+dr][c+dc].building) return false;
+    }
+  }
+  return true;
+}
+function placeBuilding(r,c,b){
+  for(let dr=0;dr<b.size[1];dr++){
+    for(let dc=0;dc<b.size[0];dc++){
+      mapData[r+dr][c+dc].building=b;
+      const el=mapData[r+dr][c+dc].el;
+      el.className='cell '+b.cls;
+      el.textContent=b.name;
+    }
+  }
+}
+function cellClick(r,c){
+  const cell=mapData[r][c];
+  if(selected===null){
+    if(cell.building){
+      if(confirm('建物を削除しますか？')){
+        money+=cell.building.price/2;
+        for(let dr=0;dr<cell.building.size[1];dr++){
+          for(let dc=0;dc<cell.building.size[0];dc++){
+            mapData[r+dr][c+dc].building=null;
+            mapData[r+dr][c+dc].el.className='cell';
+            mapData[r+dr][c+dc].el.textContent='';
+          }
+        }
+      }
+    }
+  }else{
+    const b=BUILDINGS[selected];
+    if(canPlace(r,c,b)){
+      if(money>=b.price){
+        money-=b.price;
+        placeBuilding(r,c,b);
+      }else{alert('お金が足りません');}
+    }
+  }
+  updateHUD();
+}
+
+// --- 月次計算（完全版） ---
+function monthlyUpdate(){
+  let popInc=0, ecoInc=0, tour=0;
+  for(let r=0;r<ROWS;r++){
+    for(let c=0;c<COLS;c++){
+      const cell=mapData[r][c];
+      if(cell.building){
+        const b=cell.building;
+        // --- 人口 ---
+        if(b.type==='residential'){
+          let varRange=(b.varMax-b.varMin+1);
+          let change=Math.floor(Math.random()*varRange)+b.varMin;
+          let basePop=b.pop;
+          let finalPop=basePop+change;
+          // 駅接続補正
+          if(isNear(r,c,'station',4)) finalPop*=1.02;
+          // 道路接続補正
+          if(isConnectedToRoad(r,c,b)) finalPop*=1.5;
+          popInc+=Math.floor(finalPop);
+        }
+        // --- 経済 ---
+        if(b.type==='commerce'){
+          let eco=b.ecoPerMonth||0;
+          // 周囲補正
+          eco*=surroundingMultiplier(r,c,5);
+          // 駅接続
+          if(isNear(r,c,'station',4)) eco*=1.1;
+          ecoInc+=eco;
+        }
+        // --- 観光 ---
+        if(b.type==='tourism'){
+          let t=0;
+          if(b.name==='大仏') t=Math.floor(Math.random()*5001+5000);
+          if(b.name==='展望台') t=Math.floor(Math.random()*1001+1000);
+          if(b.name==='動物園'){ t=Math.floor(Math.random()*7001+8000); ecoInc+=15e4; }
+          // 駅接続
+          if(isNear(r,c,'station',6)) t*=1.2;
+          tour+=t;
+        }
+      }
+    }
+  }
+  population+=popInc;
+  economy+=ecoInc;
+  tourist=Math.floor(tour);
+  money+=population*1e4 + economy*0.008 + tourist*1e4;
+  month++;
+  if(month>12){month=1; year++;}
+  updateHUD();
+  saveGame();
+}
+
+// --- 補助関数 ---
+function isNear(r,c,type,range){
+  for(let dr=-range;dr<=range;dr++){
+    for(let dc=-range;dc<=range;dc++){
+      let nr=r+dr, nc=c+dc;
+      if(nr>=0&&nr<ROWS&&nc>=0&&nc<COLS){
+        const nb=mapData[nr][nc].building;
+        if(nb && nb.type===type) return true;
+      }
+    }
+  }
+  return false;
+}
+function isConnectedToRoad(r,c,b){
+  // 隣接道路確認
+  for(let dr=0;dr<b.size[1];dr++){
+    for(let dc=0;dc<b.size[0];dc++){
+      let nr=r+dr,nc=c+dc;
+      const adj=[[0,1],[1,0],[0,-1],[-1,0]];
+      for(const [ar,ac] of adj){
+        let rr=nr+ar, cc=nc+ac;
+        if(rr>=0&&rr<ROWS&&cc>=0&&cc<COLS){
+          const nb=mapData[rr][cc].building;
+          if(nb && nb.type==='road') return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+function surroundingMultiplier(r,c,range){
+  let mult=1;
+  for(let dr=-range;dr<=range;dr++){
+    for(let dc=-range;dc<=range;dc++){
+      let nr=r+dr, nc=c+dc;
+      if(nr>=0&&nr<ROWS&&nc>=0&&nc<COLS){
+        const nb=mapData[nr][nc].building;
+        if(nb && nb.type==='residential') mult*=1.05;
+      }
+    }
+  }
+  return mult;
+}
+
+// --- 初期化 ---
+initMap(); initToolbar(); loadGame(); updateHUD();
+setInterval(monthlyUpdate,42000);
+</script>
+</body>
+</html>
